@@ -69,5 +69,12 @@ const char* validateStation(const Station& s);      // nullptr if OK
 
 const char* radioOutputName();  // compiled-in audio output (AUDIO_OUTPUT), for display
 const char* radioStateName(RadioState s);  // "stopped", "connecting", "playing", "retrying", "backup"
-// Size in bytes of the backup alarm sound found in flash at boot, 0 = none (or disabled)
+// Size in bytes of the backup alarm sound in flash, 0 = none (or disabled)
 uint32_t radioBackupSize();
+// Replacing RADIO_BACKUP_FILE (web task, RADIO_BACKUP_AFTER_S > 0 only). Begin mounts the
+// file system (formats it if needed), stops the radio (stream or sound) and ignores play
+// commands until End; false = file system not available or the audio task did not answer:
+// don't touch the file then. End re-reads the file and allows playing again (call it in
+// any case). The radio stays stopped afterwards.
+bool radioBackupReplaceBegin();
+void radioBackupReplaceEnd();

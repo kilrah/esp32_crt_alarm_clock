@@ -105,7 +105,7 @@ bright, adjust `CVBS_OUTPUT_LEVEL`.
    on the page's *Firmware update* link (login `admin` / OTA password).
    The flash layout is in `partitions.csv` (two 1.44 MB firmware slots + 1 MB file system). A
    clock flashed before that file existed needs one more upload over USB; settings are kept.
-4. Optional: [backup alarm sound](#backup-alarm-sound), `pio run -t uploadfs`.
+4. Optional: [backup alarm sound](#backup-alarm-sound), uploaded on the settings page.
 
 ## Settings page
 Once the clock is on your WiFi, open **http://weatherclock.local/** (the IP address works too. It is
@@ -169,9 +169,10 @@ This includes the station started by *At startup*: when the clock is powered by 
 alarm, switching on is the wake-up. The 30 s then count from power-up, and it works without any
 network: if the WiFi can't be joined (20 s), the sound starts about 30 s after power-up.
 
-The sound is not part of this project. Put your own file at `data/alarm.mp3` (git-ignored, up to
-~900 KB, without a big ID3 tag / cover art) and upload it over USB with `pio run -t uploadfs`.
-The settings page shows whether it was found.
+The sound is not part of this project. Upload your own MP3 (up to ~900 KB, without a big ID3 tag /
+cover art) in the *Backup alarm sound* section of the settings page, which also shows the current
+one and lets you download it. Alternatively, put it at `data/alarm.mp3` (git-ignored) and upload it
+over USB with `pio run -t uploadfs` (this replaces the whole file system).
 
 A wake-up triggered from Home Assistant (below) still needs the WiFi at alarm time for the play
 command to arrive; only the power-up autoplay works without any network.

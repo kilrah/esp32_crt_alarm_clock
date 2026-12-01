@@ -9,6 +9,7 @@
 #include <ESPmDNS.h>
 #include <ArduinoOTA.h>
 #include <Update.h>
+#include <LittleFS.h>
 
 volatile bool otaInProgress = false;
 
@@ -233,6 +234,9 @@ form.inline{display:inline}a{color:#8af}
 </style></head><body><h1>)HTML" DEVICE_TITLE R"HTML(</h1>
 )HTML";
 
+#define STR_(x) #x
+#define STR(x) STR_(x)
+
 // ---- Radio ------------------------------------------------------------------------
 static String jsonEscape(const char* in)
 {
@@ -315,6 +319,22 @@ static void appendRadioSection(String& html)
             "<p><a href=\"/stations\">Edit stations</a></p>"
             "<script>setInterval(()=>{if(!document.hidden)fetch('/radio/status').then(r=>r.ok?r.text():Promise.reject())"
             ".then(t=>{document.getElementById('radio').innerHTML=t}).catch(()=>{})},3000)</script>");
+#if RADIO_BACKUP_AFTER_S > 0
+  html += F("<h2>Backup alarm sound</h2><p class=\"info\" style=\"margin-top:0\">Plays when the radio should "
+            "play but there has been no stream for " STR(RADIO_BACKUP_AFTER_S) " s. Current: ");
+  if (const uint32_t size = radioBackupSize()) {
+    html += size / 1024;
+    html += F(" KB &middot; <a href=\"" RADIO_BACKUP_FILE "\" download>Download</a>");
+  } else {
+    html += F("<span class=\"warn\">none</span>");
+  }
+  html += F("</p><form method=\"post\" action=\"/sound\" enctype=\"multipart/form-data\" "
+            "onsubmit=\"sb.disabled=true;sb.textContent='Uploading...'\">"
+            "<input type=\"file\" name=\"sound\" accept=\".mp3,audio/mpeg\" required>"
+            "<button id=\"sb\" class=\"save\">Upload new sound</button></form>"
+            "<p class=\"info\" style=\"margin-top:4px\">MP3, up to ~900 KB, without big cover art. "
+            "Replaces the current sound. The radio is stopped during the upload.</p>");
+#endif
 }
 
 static void sendPage(const char* message = nullptr, bool isError = false)
@@ -407,17 +427,6 @@ static void sendPage(const char* message = nullptr, bool isError = false)
   }
   html += F("<br>Hostname: " DEVICE_HOSTNAME ".local<br>Audio output: ");
   html += radioOutputName();
-#if RADIO_BACKUP_AFTER_S > 0
-  html += F("<br>Backup alarm sound: ");
-  if (radioBackupSize()) {
-    html += radioBackupSize() / 1024;
-    html += F(" KB, after ");
-    html += RADIO_BACKUP_AFTER_S;
-    html += F(" s without stream");
-  } else {
-    html += F("<span class=\"warn\">none (" RADIO_BACKUP_FILE " not uploaded)</span>");
-  }
-#endif
   html += F("<br>Weather: ");
   if (lastOk > 0) {
     char buf[32];
@@ -461,6 +470,7 @@ static void handleRoot()
              "moves to http://" DEVICE_HOSTNAME ".local/ on that network.");
   else if (server.hasArg("refresh")) sendPage("Weather refresh requested.");
   else if (server.hasArg("reset")) sendPage("Reverted to firmware defaults.");
+  else if (server.hasArg("sound")) sendPage("Backup alarm sound saved.");
   else sendPage();
 }
 
@@ -727,6 +737,97 @@ static void handleStationsSave()
   sendStationsPage("Saved.");
 }
 
+// ---- Backup alarm sound upload / download -------------------------------------------
+#if RADIO_BACKUP_AFTER_S > 0
+static File soundFile;
+static String soundError;
+static bool soundReplacing = false;  // between radioBackupReplaceBegin() and End()
+static bool soundOldGone = false;    // the previous file was deleted
+
+static void soundUploadFinish()
+{
+  const bool created = (bool)soundFile;
+  if (created) soundFile.close();
+  if (created && soundError.length()) LittleFS.remove(RADIO_BACKUP_FILE);  // a partial file would not play
+  if (soundReplacing) radioBackupReplaceEnd();
+  soundReplacing = false;
+}
+
+static void handleSoundUpload()
+{
+  HTTPUpload& up = server.upload();
+  switch (up.status) {
+    case UPLOAD_FILE_START:
+      soundError = "";
+      soundOldGone = false;
+      soundReplacing = radioBackupReplaceBegin();
+      if (!soundReplacing) soundError = "File system not available or radio busy, try again";
+      Serial.printf("[Web] Backup sound upload: %s\n",up.filename.c_str());
+      break;
+    case UPLOAD_FILE_WRITE:
+      if (soundError.length()) return;
+      if (up.totalSize == 0) {  // first piece: MP3 frame sync or ID3 tag
+        const uint8_t* b = up.buf;
+        const bool mp3 = up.currentSize >= 3 &&
+                         ((b[0] == 'I' && b[1] == 'D' && b[2] == '3') || (b[0] == 0xFF && (b[1] & 0xE0) == 0xE0));
+        if (!mp3) {
+          soundError = "Not an MP3 file";
+          return;
+        }
+        // Only now the old file goes: the partition can't hold two sounds of the maximum size
+        LittleFS.remove(RADIO_BACKUP_FILE);
+        soundOldGone = true;
+        soundFile = LittleFS.open(RADIO_BACKUP_FILE, "w");
+        if (!soundFile) {
+          soundError = "Could not create the file";
+          return;
+        }
+      }
+      if (soundFile.write(up.buf, up.currentSize) != up.currentSize) {
+        soundError = "File too big (about ";
+        soundError += (LittleFS.totalBytes() - LittleFS.usedBytes() + up.totalSize) / 1024;
+        soundError += " KB fit)";
+      }
+      break;
+    case UPLOAD_FILE_END:
+      if (!soundError.length() && up.totalSize == 0) soundError = "The file is empty";
+      soundUploadFinish();
+      if (!soundError.length()) Serial.printf("[Web] Backup sound saved, %u bytes\n",(unsigned)up.totalSize);
+      break;
+    case UPLOAD_FILE_ABORTED:
+      soundError = "Upload aborted";
+      soundUploadFinish();
+      break;
+  }
+}
+
+static void handleSoundDone()
+{
+  if (soundReplacing) {  // no END/ABORTED seen (should not happen)
+    if (!soundError.length()) soundError = "Upload incomplete";
+    soundUploadFinish();
+  }
+  if (soundError.length()) {
+    Serial.printf("[Web] Backup sound upload failed: %s\n",soundError.c_str());
+    String msg = "Backup alarm sound: " + soundError;
+    msg += soundOldGone ? ". The previous sound is gone, upload one again." : ". The previous sound is kept.";
+    sendPage(msg.c_str(), true);
+    return;
+  }
+  redirectHome("sound");
+}
+
+static void handleSoundDownload()
+{
+  File f;
+  if (radioBackupSize()) f = LittleFS.open(RADIO_BACKUP_FILE, "r");
+  if (!f || f.isDirectory()) return server.send(404, "text/plain", "No backup alarm sound");
+  server.sendHeader("Content-Disposition", "attachment; filename=\"alarm.mp3\"");
+  server.streamFile(f, "audio/mpeg");
+  f.close();
+}
+#endif
+
 // ---- Web firmware upload ----------------------------------------------------------
 static bool uploadRejected = false;
 static String updateError;
@@ -848,6 +949,10 @@ void webUiBegin()
   server.on("/api/radio/play", HTTP_ANY, handleApiPlay);
   server.on("/api/radio/stop", HTTP_ANY, handleApiStop);
   server.on("/api/radio/volume", HTTP_ANY, handleApiVolume);
+#if RADIO_BACKUP_AFTER_S > 0
+  server.on("/sound", HTTP_POST, handleSoundDone, handleSoundUpload);
+  server.on(RADIO_BACKUP_FILE, HTTP_GET, handleSoundDownload);
+#endif
   server.on("/update", HTTP_GET, handleUpdatePage);
   server.on("/update", HTTP_POST, handleUpdateDone, handleUpdateUpload);
   server.onNotFound([] { redirectHome(""); });  // also catches captive-portal checks

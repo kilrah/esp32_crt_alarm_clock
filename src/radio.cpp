@@ -40,7 +40,8 @@ void* mp3Space = nullptr;
 uint8_t* streamBuffer = nullptr;
 
 // ---- Commands (any task -> audio task) ----------------------------------------------
-enum class CmdType : uint8_t { Play, Stop, Volume };
+// BackupRelease / BackupReload: the backup alarm sound is being replaced from the web page
+enum class CmdType : uint8_t { Play, Stop, Volume, BackupRelease, BackupReload };
 struct Cmd {
   CmdType type;
   int16_t station;
@@ -51,6 +52,7 @@ struct Cmd {
   uint8_t fadeS;  // Play: fade in over this many seconds, 0 = full volume at once
 };
 QueueHandle_t queue;
+SemaphoreHandle_t backupAck;  // given by the audio task when a Backup* command is done
 
 // ---- Shared status ----------------------------------------------------------------
 portMUX_TYPE statusLock = portMUX_INITIALIZER_UNLOCKED;
@@ -427,7 +429,7 @@ void onBufferStatus(void*, int code, const char*)
 }
 // Backup alarm sound (RADIO_BACKUP_AFTER_S)
 AudioFileSourceFS* backupFile = nullptr;  // != nullptr while the sound is playing
-uint32_t backupSize = 0;     // size of the file found at boot, 0 = none
+volatile uint32_t backupSize = 0;  // size of the file in flash, 0 = none (or being replaced)
 uint32_t silentSince = 0;    // when the wanted stream went missing
 bool backupActive = false;   // the stream has been missing for too long: fill the gaps with the sound
 
@@ -601,10 +603,55 @@ void startStream()
   Serial.printf("[Radio] Playing, %u KB free\n", (unsigned)(ESP.getFreeHeap() / 1024));
 }
 
+// Size of the backup alarm sound in flash, 0 = none
+uint32_t readBackupSize()
+{
+  uint32_t size = 0;
+  File f = LittleFS.open(RADIO_BACKUP_FILE, "r");
+  if (f && !f.isDirectory()) size = f.size();
+  f.close();
+  return size;
+}
+
+bool backupReplacing = false;  // between BackupRelease and BackupReload: no playing
+
+void stopAll()
+{
+  wantPlay = false;
+  backupActive = false;
+  fadeCancel();
+  stopStream();
+  updateStatus([](RadioStatus& s) {
+    s.state = RadioState::Stopped;
+    s.title[0] = 0;
+    s.error[0] = 0;
+  });
+  Serial.println("[Radio] Stopped");
+}
+
 void handleCmd(const Cmd& c)
 {
   switch (c.type) {
+    case CmdType::BackupRelease:
+      // Stop everything (writing the flash while a stream plays fails) and don't play
+      // until BackupReload
+      stopAll();
+      backupSize = 0;
+      backupReplacing = true;
+      xSemaphoreGive(backupAck);
+      break;
+    case CmdType::BackupReload:
+      backupSize = mp3Space ? readBackupSize() : 0;
+      backupReplacing = false;
+      Serial.printf("[Radio] Backup alarm sound replaced: %u KB\n", (unsigned)(backupSize / 1024));
+      xSemaphoreGive(backupAck);
+      break;
     case CmdType::Play:
+      if (backupReplacing) {
+        updateStatus([](RadioStatus& s) { strlcpy(s.error, "Backup alarm sound is being uploaded", sizeof(s.error)); });
+        Serial.println("[Radio] Play ignored: backup alarm sound upload in progress");
+        break;
+      }
       wantPlay = true;
       strlcpy(wantUrl, c.url, sizeof(wantUrl));
       retryCount = 0;
@@ -619,16 +666,7 @@ void handleCmd(const Cmd& c)
       startStream();
       break;
     case CmdType::Stop:
-      wantPlay = false;
-      backupActive = false;
-      fadeCancel();
-      stopStream();
-      updateStatus([](RadioStatus& s) {
-        s.state = RadioState::Stopped;
-        s.title[0] = 0;
-        s.error[0] = 0;
-      });
-      Serial.println("[Radio] Stopped");
+      stopAll();
       break;
     case CmdType::Volume:
       applyVolume(c.volume);
@@ -706,6 +744,7 @@ void radioBegin()
 {
   stationsMutex = xSemaphoreCreateMutex();
   queue = xQueueCreate(4, sizeof(Cmd));
+  backupAck = xSemaphoreCreateBinary();
 
   audioLogger = &Serial;  // ESP8266Audio's diagnostics (silent by default)
 
@@ -726,11 +765,7 @@ void radioBegin()
 
 #if RADIO_BACKUP_AFTER_S > 0
   // Backup alarm sound in the LittleFS partition (not formatted if it isn't there)
-  if (mp3Space && LittleFS.begin(false)) {
-    File f = LittleFS.open(RADIO_BACKUP_FILE, "r");
-    if (f && !f.isDirectory()) backupSize = f.size();
-    f.close();
-  }
+  if (mp3Space && LittleFS.begin(false)) backupSize = readBackupSize();
   if (backupSize) Serial.printf("[Radio] Backup alarm sound: %u KB\n", (unsigned)(backupSize / 1024));
   else Serial.println("[Radio] No backup alarm sound (" RADIO_BACKUP_FILE " not in flash, see README)");
 #endif
@@ -934,6 +969,32 @@ const char* radioStateName(RadioState s)
 }
 
 uint32_t radioBackupSize() { return backupSize; }
+
+#if RADIO_BACKUP_AFTER_S > 0
+namespace {
+// Queues a Backup* command and waits until the audio task has done it. It may be busy
+// for a few seconds (e.g. connecting to a stream).
+bool backupCmd(CmdType type)
+{
+  xSemaphoreTake(backupAck, 0);  // drop a late acknowledgement of an earlier timeout
+  Cmd c{};
+  c.type = type;
+  return queueCmd(c) && xSemaphoreTake(backupAck, pdMS_TO_TICKS(10000)) == pdTRUE;
+}
+}  // namespace
+
+bool radioBackupReplaceBegin()
+{
+  // Formats the partition if it holds no file system yet (never uploaded)
+  if (!LittleFS.begin(true)) return false;
+  return backupCmd(CmdType::BackupRelease);
+}
+
+void radioBackupReplaceEnd()
+{
+  backupCmd(CmdType::BackupReload);
+}
+#endif
 
 uint32_t radioStreamDry() { return streamDry; }
 
