@@ -182,13 +182,13 @@
 // Only used with AUDIO_OUTPUT == AUDIO_OUT_I2S.
 // I2S0 is used by the composite video, the DAC runs on I2S1.
 #ifndef I2S_BCK_PIN
-#define I2S_BCK_PIN           4    // PCM5102 BCK
+#define I2S_BCK_PIN           14    // PCM5102 BCK
 #endif
 #ifndef I2S_LRCK_PIN
-#define I2S_LRCK_PIN          15   // PCM5102 LCK / LRCK / WS
+#define I2S_LRCK_PIN          13    // PCM5102 LCK / LRCK / WS
 #endif
 #ifndef I2S_DOUT_PIN
-#define I2S_DOUT_PIN          2    // PCM5102 DIN
+#define I2S_DOUT_PIN          12    // PCM5102 DIN
 #endif
 // Sound buffered in the I2S driver, in blocks of 128 samples (2.9 ms at 44.1 kHz, 512
 // bytes of RAM each). It has to bridge the time the decoder is held up, or the sound
@@ -202,7 +202,7 @@
 // intermittently. -1 = not connected (SCK grounded or the module's SCK bridge closed).
 // Don't use GPIO16/17 on boards with PSRAM (WROVER): they belong to the PSRAM.
 #ifndef I2S_SCK_LOW_PIN
-#define I2S_SCK_LOW_PIN       16
+#define I2S_SCK_LOW_PIN       27
 #endif
 // Network buffer in front of the MP3 decoder (bridges WiFi hiccups; ~0.25 s at 128 kbit/s,
 // on top of the ~5 KB the TCP stack holds). Reserved permanently at boot together with the
