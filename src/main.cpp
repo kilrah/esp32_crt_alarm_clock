@@ -34,7 +34,8 @@ static void showSetupScreen(const NetStatus& net)
 {
   const Settings s = settingsGet();
   char l1[64], l3[48];
-  if (s.wifiSsid[0]) snprintf(l1, sizeof(l1), "WiFi \"%s\" not reachable.", s.wifiSsid);
+  if (net.apByButton) snprintf(l1, sizeof(l1), "Access point opened.");
+  else if (s.wifiSsid[0]) snprintf(l1, sizeof(l1), "WiFi \"%s\" not reachable.", s.wifiSsid);
   else snprintf(l1, sizeof(l1), "No WiFi configured.");
   snprintf(l3, sizeof(l3), "http://%s/", net.ip.toString().c_str());
   ui.showMessage("Setup", l1, "Join WiFi \"" DEVICE_HOSTNAME "\" and open", l3);
@@ -159,7 +160,9 @@ void loop()
   if (!autoplayDone && ((net.state == NetState::Joined && !fetchDue) || net.state == NetState::OwnAp)) {
     autoplayDone = true;
     const RadioAutoplay ap = radioAutoplay();
-    if (ap.enabled) {
+    if (ap.enabled && webUiButtonUsed()) {
+      Serial.println("[Radio] Autoplay skipped: button pressed");
+    } else if (ap.enabled) {
       Serial.printf("[Radio] Autoplay station %d\n", ap.station + 1);
       radioPlay(ap.station, true, ap.fadeS);
     }
@@ -167,7 +170,9 @@ void loop()
 
   // Own access point: show how to reach the setup page
   if (net.state == NetState::OwnAp) {
-    if (screen != Screen::Setup || net.ip != shownIp) {
+    static bool shownByButton = false;
+    if (screen != Screen::Setup || net.ip != shownIp || net.apByButton != shownByButton) {
+      shownByButton = net.apByButton;
       showSetupScreen(net);
       screen = Screen::Setup;
       shownIp = net.ip;

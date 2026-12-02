@@ -18,10 +18,13 @@ static DNSServer dns;  // captive portal on the own AP: every name -> the AP's I
 
 // ---- Shared status (web task <-> loop) ---------------------------------------------
 static portMUX_TYPE statusLock = portMUX_INITIALIZER_UNLOCKED;
-static NetStatus netStatus{NetState::Joining, IPAddress(), false};
+static NetStatus netStatus{NetState::Joining, IPAddress(), false, false};
 static time_t weatherLastOk = 0;
 static char weatherError[64] = "";
 static volatile bool refreshRequested = false;
+static volatile bool buttonUsed = false;
+
+bool webUiButtonUsed() { return buttonUsed; }
 
 NetStatus webUiNetStatus()
 {
@@ -37,6 +40,7 @@ static void setNetStatus(NetState state, IPAddress ip)
   netStatus.state = state;
   netStatus.ip = ip;
   if (state == NetState::Joined) netStatus.everJoined = true;
+  if (state != NetState::OwnAp) netStatus.apByButton = false;
   portEXIT_CRITICAL(&statusLock);
 }
 
@@ -197,6 +201,54 @@ static void handleWifi()
       break;
   }
   if (apActive) dns.processNextRequest();
+}
+
+// ---- Button (BUTTON_PIN) -----------------------------------------------------------
+// Polled here rather than in loop(), which can be busy for seconds with a weather fetch.
+// Press: stop the radio / backup sound. Held BUTTON_LONG_PRESS_MS: also open the own AP.
+static void handleButton()
+{
+#if BUTTON_PIN >= 0
+  static bool down = false;          // debounced state
+  static bool longDone = false;
+  static uint32_t changedAt = 0;     // last raw level change
+  static bool raw = false;
+  static uint32_t downSince = 0;
+  const uint32_t now = millis();
+
+  const bool level = digitalRead(BUTTON_PIN) == LOW;
+  if (level != raw) {
+    raw = level;
+    changedAt = now;
+  }
+  if (raw != down && now - changedAt >= 30) {
+    down = raw;
+    if (down) {
+      downSince = now;
+      longDone = false;
+      buttonUsed = true;
+      Serial.println("[Button] Stop");
+      radioStop();
+    }
+  }
+  if (down && !longDone && now - downSince >= BUTTON_LONG_PRESS_MS) {
+    longDone = true;
+    radioStop();  // again, in case something started meanwhile (autoplay)
+    if (wifiState == NetState::OwnAp) {
+      Serial.println("[Button] Access point already open");
+      wifiStateSince = now;  // full WIFI_RETRY_MS before the next join attempt
+    } else {
+      Serial.println("[Button] Opening the access point");
+      wifiRejoinAt = 0;
+      apStart();
+    }
+    if (apActive) {
+      portENTER_CRITICAL(&statusLock);
+      netStatus.apByButton = true;
+      portEXIT_CRITICAL(&statusLock);
+    }
+  }
+#endif
 }
 
 // ---- Page ------------------------------------------------------------------------
@@ -923,6 +975,7 @@ static void webTask(void*)
 {
   wifiJoin();
   for (;;) {
+    handleButton();
     handleWifi();
     if (netStarted) ArduinoOTA.handle();  // blocks for the duration of an upload (this task only)
     server.handleClient();
@@ -935,6 +988,9 @@ void webUiBegin()
   WiFi.persistent(false);  // credentials live in our own settings, not the SDK's flash copy
   WiFi.setHostname(DEVICE_HOSTNAME);
   WiFi.mode(WIFI_STA);
+#if BUTTON_PIN >= 0
+  pinMode(BUTTON_PIN, INPUT_PULLUP);
+#endif
 
   server.on("/", HTTP_GET, handleRoot);
   server.on("/save", HTTP_POST, handleSave);

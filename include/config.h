@@ -254,6 +254,16 @@
 #ifndef WIFI_RETRY_MS
 #define WIFI_RETRY_MS         120000
 #endif
+// Push button (to GND, internal pull-up): a press stops the radio / backup alarm sound
+// (and skips the autoplay if it hasn't started yet); held for BUTTON_LONG_PRESS_MS it
+// also opens the own access point, since the settings page hardly loads on the AP while
+// the sound plays (RAM). 0 = the BOOT button of most boards, -1 = no button.
+#ifndef BUTTON_PIN
+#define BUTTON_PIN            0
+#endif
+#ifndef BUTTON_LONG_PRESS_MS
+#define BUTTON_LONG_PRESS_MS  3000
+#endif
 // Login for the web "Firmware update" page (password = OTA_PASSWORD)
 #ifndef OTA_USER
 #define OTA_USER              "admin"

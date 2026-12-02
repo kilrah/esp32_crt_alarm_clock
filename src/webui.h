@@ -19,6 +19,7 @@ struct NetStatus {
   NetState state;
   IPAddress ip;      // station IP when joined, AP IP on the own access point
   bool everJoined;   // joined at least once since boot
+  bool apByButton;   // own access point opened with a long press of BUTTON_PIN
 };
 NetStatus webUiNetStatus();
 
@@ -27,6 +28,9 @@ void webUiSetWeatherStatus(time_t lastOk, const char* error);
 
 // True once after "Refresh weather now" was clicked on the page
 bool webUiTakeRefreshRequest();
+
+// True once BUTTON_PIN has been pressed since boot (the autoplay is skipped then)
+bool webUiButtonUsed();
 
 // True while a firmware update (web upload or ArduinoOTA) is being received
 extern volatile bool otaInProgress;

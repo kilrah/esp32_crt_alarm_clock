@@ -139,6 +139,12 @@ and the current title. Stations are edited on *Edit stations* (8 slots). That pa
 plays, the TV shows the station and title at the bottom, with one forecast row fewer. A title that
 doesn't fit scrolls, pausing for 2 s at the start of each pass.
 
+The board's BOOT button (`BUTTON_PIN` in `config.h`, -1 = none) stops whatever plays, radio or backup alarm,
+and skips the autoplay if it hasn't started yet. Held for 3 s (`BUTTON_LONG_PRESS_MS`) it also opens the
+clock's own access point: the settings page hardly loads on the access point while the backup alarm
+plays (not enough RAM), so stop the sound this way when the known WiFi is gone. While nobody is connected to
+the access point, joining the WiFi is still retried every 2 minutes.
+
 ![Radio playing](images/preview_radio.png)
 
 Limits:
